@@ -957,8 +957,16 @@ function changePasswordFor(id) {
   generatePassword();
 }
 
+// Called once when the modal closes without a choice (backdrop click, cancel)
+var onModalDismiss = null;
+
 function closeModal() {
   document.getElementById('modal-overlay').classList.remove('active');
+  if (onModalDismiss) {
+    var dismiss = onModalDismiss;
+    onModalDismiss = null;
+    dismiss();
+  }
 }
 
 function closeModalOnBackdrop(e) {
@@ -986,53 +994,100 @@ function buildExportPayload() {
   };
 }
 
+// Confirm replacing the local vault; for encrypted backups also ask for the backup passphrase (masked).
+// Resolves with the passphrase ('' for unencrypted backups), rejects with 'Import cancelled'.
+function confirmImport(data, encrypted) {
+  return new Promise(function(resolve, reject) {
+    var when = data.exportDate ? new Date(data.exportDate).toLocaleString() : 'an unknown date';
+    var html = '<h2>Replace Vault?</h2>' +
+      '<p style="color:var(--text-dim);font-size:13px;margin-bottom:16px;">' +
+      'This replaces your ' + accounts.length + ' local account(s) with ' + data.accounts.length +
+      ' from the backup made ' + escHtml(when) + '. Changes made here since then will be lost.</p>' +
+      (encrypted ?
+        '<div class="form-group"><label for="import-pass">Backup Passphrase</label>' +
+        '<input type="password" id="import-pass" placeholder="Passphrase used for this backup..." autocomplete="off"></div>' : '') +
+      '<div id="import-error" style="color:var(--red);font-size:13px;min-height:20px;margin-bottom:8px;"></div>' +
+      '<div class="btn-group">' +
+        '<button class="btn btn-danger" id="import-confirm-btn">replace vault</button>' +
+        '<button class="btn btn-outline" id="import-cancel-btn">cancel</button>' +
+      '</div>';
+    document.getElementById('modal-content').innerHTML = html;
+    document.getElementById('modal-overlay').classList.add('active');
+    onModalDismiss = function() { reject(new Error('Import cancelled')); };
+
+    var passInput = document.getElementById('import-pass');
+    function submit() {
+      var pass = passInput ? passInput.value : '';
+      if (passInput && !pass) {
+        document.getElementById('import-error').textContent = 'Enter the backup passphrase.';
+        return;
+      }
+      onModalDismiss = null;
+      closeModal();
+      resolve(pass);
+    }
+    document.getElementById('import-confirm-btn').onclick = submit;
+    document.getElementById('import-cancel-btn').onclick = closeModal;
+    if (passInput) {
+      passInput.onkeydown = function(e) { if (e.key === 'Enter') submit(); };
+      setTimeout(function() { passInput.focus(); }, 100);
+    }
+  });
+}
+
 // Import backup data into the vault (reused by GDrive import)
 function applyImportData(data) {
   if (!data.accounts) return Promise.reject(new Error('Invalid file format'));
 
-  if (data.encrypted && data.salt && data.verify) {
-    var passphrase = prompt('Enter the master passphrase used when this backup was created:');
-    if (!passphrase) return Promise.reject(new Error('Import cancelled'));
+  var encrypted = !!(data.encrypted && data.salt && data.verify);
+  return confirmImport(data, encrypted).then(function(passphrase) {
+    return encrypted ? importEncrypted(data, passphrase) : importPlain(data);
+  });
+}
 
-    var salt = base64ToArray(data.salt);
-    return deriveKey(passphrase, salt).then(function(importKey) {
-      return decryptText(data.verify, importKey).then(function(plain) {
-        if (plain !== VERIFY_SENTINEL) return Promise.reject(new Error('Wrong passphrase'));
-        var promises = data.accounts.map(function(a) {
-          var pwP = a.password ? decryptText(a.password, importKey).catch(function() { return a.password; }) : Promise.resolve('');
-          var histP = (a.passwordHistory || []).map(function(h) {
-            return h.password ? decryptText(h.password, importKey).catch(function() { return h.password; }) : Promise.resolve('');
-          });
-          return Promise.all([pwP, Promise.all(histP)]).then(function(r) {
-            a.password = r[0];
-            (a.passwordHistory || []).forEach(function(h, idx) { h.password = r[1][idx]; });
-            return a;
-          });
+function importEncrypted(data, passphrase) {
+  var salt = base64ToArray(data.salt);
+  return deriveKey(passphrase, salt).then(function(importKey) {
+    // A wrong key makes AES-GCM decryption throw an OperationError with no message
+    var verifyP = decryptText(data.verify, importKey).catch(function() { return null; });
+    return verifyP.then(function(plain) {
+      if (plain !== VERIFY_SENTINEL) return Promise.reject(new Error('Wrong passphrase'));
+      var promises = data.accounts.map(function(a) {
+        var pwP = a.password ? decryptText(a.password, importKey).catch(function() { return a.password; }) : Promise.resolve('');
+        var histP = (a.passwordHistory || []).map(function(h) {
+          return h.password ? decryptText(h.password, importKey).catch(function() { return h.password; }) : Promise.resolve('');
         });
-        return Promise.all(promises).then(function(decrypted) {
-          accounts = decrypted;
-          return persistAccounts();
-        }).then(function() {
-          if (data.policy) {
-            policy = Object.assign({}, DEFAULT_POLICY, data.policy);
-            localStorage.setItem('pm_policy', JSON.stringify(policy));
-            populatePolicyForm();
-          }
-          renderAccounts();
+        return Promise.all([pwP, Promise.all(histP)]).then(function(r) {
+          a.password = r[0];
+          (a.passwordHistory || []).forEach(function(h, idx) { h.password = r[1][idx]; });
+          return a;
         });
       });
+      return Promise.all(promises).then(function(decrypted) {
+        accounts = decrypted;
+        return persistAccounts();
+      }).then(function() {
+        if (data.policy) {
+          policy = Object.assign({}, DEFAULT_POLICY, data.policy);
+          localStorage.setItem('pm_policy', JSON.stringify(policy));
+          populatePolicyForm();
+        }
+        renderAccounts();
+      });
     });
-  } else {
-    accounts = data.accounts;
-    return persistAccounts().then(function() {
-      if (data.policy) {
-        policy = Object.assign({}, DEFAULT_POLICY, data.policy);
-        localStorage.setItem('pm_policy', JSON.stringify(policy));
-        populatePolicyForm();
-      }
-      renderAccounts();
-    });
-  }
+  });
+}
+
+function importPlain(data) {
+  accounts = data.accounts;
+  return persistAccounts().then(function() {
+    if (data.policy) {
+      policy = Object.assign({}, DEFAULT_POLICY, data.policy);
+      localStorage.setItem('pm_policy', JSON.stringify(policy));
+      populatePolicyForm();
+    }
+    renderAccounts();
+  });
 }
 
 // ══════════════════════════════════════════════════════════════
