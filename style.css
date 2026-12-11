@@ -737,3 +737,29 @@ header p {
 
 /* ── Utility ── */
 .hidden { display: none !important; }
+
+/* ── DATCRAFT home button (same in every app) ── */
+.home-btn {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    transition: background 0.2s;
+}
+.home-btn:hover { background: rgba(255, 255, 255, 0.16); }
+.home-btn:focus-visible { outline: 2px solid #4ecdc4; outline-offset: 2px; }
+/* ── Touch and text floor: controls at least 44px, text at least 12px ── */
+.btn, .btn-sm, .tab-btn, .check-row, #search-accounts { min-height: 44px; }
+.btn-sm { min-width: 44px; }
+.password-display { padding-top: 3px; padding-bottom: 3px; }
+.password-display .pw-input { min-height: 44px; }
+header p, .strength-label, .account-user, .badge, .history-pw, .history-date,
+.lock-security, .lock-credit { font-size: 12px; }
